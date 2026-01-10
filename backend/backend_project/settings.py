@@ -12,8 +12,10 @@ https://docs.djangoproject.com/en/5.1/ref/settings/
 
 from pathlib import Path
 import os
+import django
 from dotenv import load_dotenv
 from datetime import timedelta
+import dj_database_url
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -85,16 +87,30 @@ WSGI_APPLICATION = 'backend_project.wsgi.application'
 
 load_dotenv()  # Load environment variables
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('POSTGRES_DB'),  # No default value
-        'USER': os.getenv('POSTGRES_USER'),
-        'PASSWORD': os.getenv('POSTGRES_PASSWORD'),
-        'HOST': os.getenv('POSTGRES_HOST'),
-        'PORT': os.getenv('POSTGRES_PORT'),
+# Use SQLite for tests, production database otherwise
+import sys
+# Check if running tests (pytest or Django test command)
+is_testing = 'test' in sys.argv or 'pytest' in sys.modules or any('pytest' in arg for arg in sys.argv)
+
+if is_testing:
+    # Use SQLite in-memory database for tests
+    # Note: ArrayField is PostgreSQL-specific, so we'll need to handle it differently
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': ':memory:',
+            'OPTIONS': {
+                'init_command': "PRAGMA foreign_keys=ON;",
+            }
+        }
     }
-}
+    # Disable ArrayField for SQLite by using JSONField instead
+    # This is handled at the model level or via migrations
+else:
+    DATABASES = {
+        "default": dj_database_url.config(env="DATABASE_URL", conn_max_age=600, ssl_require=True)
+    }
+
 
 
 

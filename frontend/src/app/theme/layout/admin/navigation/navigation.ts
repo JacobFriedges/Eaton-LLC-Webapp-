@@ -70,16 +70,10 @@ export const NavigationItems: NavigationItem[] = [
         icon: 'feather icon-file-text',
         children: [
           {
-            id: 'Pay Reports',
-            title: 'Pay Reports',
+            id: 'Invoices Report',
+            title: 'Invoices Report',
             type: 'item',
-            url: '/pay-report'
-          },
-          {
-            id: 'End of Day Reports',
-            title: 'End of Day Reports',
-            type: 'item',
-            url: '/end-of-day-report'
+            url: '/invoices-report'
           }
         ]
       }

@@ -1,9 +1,17 @@
 from django.db import models
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
-from django.contrib.postgres.fields import ArrayField, JSONField
 from django.db.models import JSONField
+# Try to import ArrayField, fallback to JSONField for SQLite compatibility
+try:
+    from django.contrib.postgres.fields import ArrayField
+except ImportError:
+    # For SQLite compatibility, use JSONField instead
+    ArrayField = JSONField
 from django.contrib.auth.models import User
-
+from decimal import Decimal
+from django.utils import timezone
+from django.db.models.signals import post_save, post_delete
+from django.dispatch import receiver
 
 user = models.ForeignKey(User, on_delete=models.CASCADE)
 
@@ -32,8 +40,6 @@ class Customer(models.Model):
 
     def __str__(self):
         return self.company_name
-    def __str__(self):
-        return self.name
 
 
 class Operator(models.Model):
@@ -54,6 +60,7 @@ class Truck(models.Model):
     carrier = models.TextField()
     truck_number = models.CharField(max_length=100)
     license_plate = models.CharField(max_length=50)
+    plate_expiry_date = models.DateField(null=True, blank=True)
     market = ArrayField(models.TextField(), blank=True, default=list)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -68,10 +75,14 @@ class Driver(models.Model):
     email_address = models.TextField()
     phone_number = models.TextField()
     driver_license = models.CharField(max_length=100)
+    license_issue_date = models.DateField(null=True, blank=True)
+    license_expiry_date = models.DateField(null=True, blank=True)
     contact_info = models.TextField()
     address = models.TextField()
     truck_count = models.IntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
+    medical_card_expiry_date = models.DateField(null=True, blank=True)
+    
 
     def __str__(self):
         return self.name
@@ -176,3 +187,60 @@ class Comment(models.Model):
 #         ).exclude(id=self.id)
 #         if conflict.exists():
 #             raise ValidationError("Truck is already assigned to another driver.")
+
+class Invoice(models.Model):
+    STATUS_CHOICES = [
+        ('Draft', 'Draft'),
+        ('Sent', 'Sent'),
+        ('Paid', 'Paid'),
+        ('Overdue', 'Overdue'),
+        ('Void', 'Void'),
+    ]
+
+    customer   = models.ForeignKey('Customer', on_delete=models.PROTECT, related_name='invoices')
+    job        = models.ForeignKey('Job', on_delete=models.PROTECT, related_name='invoices')
+    invoice_no = models.CharField(max_length=32, unique=True, editable=False)
+    invoice_date = models.DateField(default=timezone.now)
+    start_date = models.DateField(null=True, blank=True, help_text="Start of the invoice period (week range)")
+    end_date = models.DateField(null=True, blank=True, help_text="End of the invoice period (week range)")
+    status       = models.CharField(max_length=16, choices=STATUS_CHOICES, default='Draft')
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+
+    def __str__(self):
+        return self.invoice_no
+
+    def save(self, *args, **kwargs):
+        if not self.invoice_no:
+            prefix = timezone.now().strftime("INV-%Y-")
+            last = Invoice.objects.filter(invoice_no__startswith=prefix).order_by('-id').first()
+            n = int(last.invoice_no.split('-')[-1]) + 1 if last and last.invoice_no.split('-')[-1].isdigit() else 1
+            self.invoice_no = f"{prefix}{n:06d}"
+        super().save(*args, **kwargs)
+
+    def recalc_totals(self):
+        tot = self.lines.aggregate(models.Sum('line_total'))['line_total__sum'] or Decimal('0.00')
+        if tot != self.total_amount:
+            self.total_amount = tot
+            super().save(update_fields=['total_amount'])
+
+
+class InvoiceLine(models.Model):
+    invoice     = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name='lines')
+    description = models.CharField(max_length=255, blank=True)
+    service_date = models.DateField(null=True, blank=True)
+    quantity    = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('1.00'))
+    unit_price  = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    line_total  = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+
+    def __str__(self):
+        return f"{self.description} - {self.line_total}"
+
+    def save(self, *args, **kwargs):
+        self.line_total = (self.quantity or 0) * (self.unit_price or 0)
+        super().save(*args, **kwargs)
+
+
+@receiver(post_save, sender=InvoiceLine)
+@receiver(post_delete, sender=InvoiceLine)
+def _invoice_totals_sync(sender, instance, **kwargs):
+    instance.invoice.recalc_totals()
